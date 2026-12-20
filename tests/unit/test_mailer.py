@@ -350,6 +350,141 @@ class TestSendInvestmentConfirmation:
         assert html.index("BIG") < html.index("MID") < html.index("SMALL")
 
 
+_T212_REJECTION = {
+    "type": "/api-errors/insufficient-free-for-stocks-buy",
+    "title": "Error while placing the order",
+    "detail": "Insufficient funds",
+    "status": 400,
+}
+
+
+def _rejected(ticker: str, total_czk: float) -> Order:
+    """A T212 order rejected at placement for insufficient funds."""
+    return _make_order(
+        t212_ticker=ticker,
+        total_czk=total_czk,
+        status="FAILED",
+        error="400 Client Error: Bad Request for url: https://live.trading212.com/api/v0/equity/orders/market",
+        response=_T212_REJECTION,
+    )
+
+
+class TestInvestmentConfirmationWithRejectedOrders:
+    """A rejected order must never go out under the green "complete" subject."""
+
+    @staticmethod
+    def _send(mocker: MockerFixture, orders: List[Order], **run: Any) -> Any:
+        mock_send = mocker.patch.object(Mailer, "_send")
+        dist = {o.t212_ticker: Decimal(str(o.total_czk)) for o in orders}
+        _make_mailer().send_investment_confirmation(_make_run(**run), orders, dist, {})
+        return mock_send.call_args
+
+    def _partial(self, mocker: MockerFixture, **run: Any) -> Any:
+        return self._send(
+            mocker,
+            [
+                _make_order(t212_ticker="VWCEd_EQ", total_czk=700.0),
+                _rejected("KKR_US_EQ", 200.0),
+                _rejected("EMIMl_EQ", 100.0),
+            ],
+            **run,
+        )
+
+    def test_partial_failure_subject_counts_the_failed_orders(
+        self, mocker: MockerFixture
+    ) -> None:
+        subject = self._partial(mocker)[0][0]
+        assert subject.startswith("⚠️")
+        assert "2 of 3 orders failed" in subject
+        assert "Investment incomplete" in subject
+        assert "✅" not in subject
+
+    def test_partial_failure_uses_its_own_mail_type(
+        self, mocker: MockerFixture
+    ) -> None:
+        assert self._partial(mocker).kwargs["mail_type"] == "investment_incomplete"
+
+    def test_plain_text_names_each_failed_ticker_with_the_exchange_reason(
+        self, mocker: MockerFixture
+    ) -> None:
+        plain = self._partial(mocker)[0][1]
+        assert "Not bought:" in plain
+        for ticker in ("KKR_US_EQ", "EMIMl_EQ"):
+            line = next(l for l in plain.splitlines() if l.strip().startswith(ticker))
+            assert "Insufficient funds" in line
+        # The raw HTTP error says nothing useful and must not be what the user reads
+        assert "400 Client Error" not in plain
+
+    def test_total_counts_only_what_was_placed(self, mocker: MockerFixture) -> None:
+        call = self._partial(mocker)
+        assert "Placed CZK: 700 of 1000 planned" in call[0][1]
+        html = call[0][2]
+        assert "Total Invested" not in html
+        assert "of 1\u00a0000 CZK planned" in html
+
+    def test_html_banner_lists_failed_orders(self, mocker: MockerFixture) -> None:
+        html = self._partial(mocker)[0][2]
+        assert "2 of 3 orders were rejected and not bought." in html
+        assert "Insufficient funds" in html
+        # Status cells only: "Placed" is also the label of the total card
+        assert html.count(">Failed</td>") == 2
+        assert html.count(">Placed</td>") == 1
+
+    def test_all_orders_rejected_is_reported_as_a_failure(
+        self, mocker: MockerFixture
+    ) -> None:
+        call = self._send(
+            mocker, [_rejected("KKR_US_EQ", 200.0), _rejected("EMIMl_EQ", 100.0)]
+        )
+        subject = call[0][0]
+        assert subject.startswith("🔴")
+        assert "all 2 orders rejected" in subject
+        assert "Nothing was bought" in call[0][1]
+        assert call.kwargs["mail_type"] == "investment_incomplete"
+
+    def test_unknown_status_counts_as_failed(self, mocker: MockerFixture) -> None:
+        """Same rule as Run.process_new_run_data, so email and run row agree."""
+        call = self._send(
+            mocker,
+            [
+                _make_order(t212_ticker="VWCEd_EQ", total_czk=700.0),
+                _make_order(t212_ticker="KKR_US_EQ", total_czk=300.0, status="UNKNOWN"),
+            ],
+        )
+        assert "1 of 2 orders failed" in call[0][0]
+
+    def test_submitted_orders_are_not_failures(self, mocker: MockerFixture) -> None:
+        """Orders queued for market open are the normal case, not a problem."""
+        call = self._send(
+            mocker,
+            [
+                _make_order(
+                    t212_ticker="VWCEd_EQ", total_czk=700.0, status="SUBMITTED"
+                ),
+                _make_order(t212_ticker="BTC", total_czk=300.0, status="FILLED"),
+            ],
+        )
+        assert call[0][0] == "✅ [auto-invest] Investment complete"
+        assert call.kwargs["mail_type"] == "investment_confirmation"
+        assert "Total Invested" in call[0][2]
+        assert "rejected" not in call[0][2]
+
+    def test_one_time_run_keeps_its_wording(self, mocker: MockerFixture) -> None:
+        subject = self._partial(mocker, investment_type="one_time")[0][0]
+        assert "One-time investment incomplete: 2 of 3 orders failed" in subject
+
+    def test_exchange_reason_is_html_escaped(self, mocker: MockerFixture) -> None:
+        order = _make_order(
+            t212_ticker="KKR_US_EQ",
+            total_czk=300.0,
+            status="FAILED",
+            response={"detail": "<b>bad</b> & worse"},
+        )
+        html = self._send(mocker, [order])[0][2]
+        assert "<b>bad</b>" not in html
+        assert "&lt;b&gt;bad&lt;/b&gt; &amp; worse" in html
+
+
 # ---------------------------------------------------------------------------
 # Tests: send_error_alert
 # ---------------------------------------------------------------------------

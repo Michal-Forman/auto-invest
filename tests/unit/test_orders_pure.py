@@ -186,3 +186,63 @@ class TestProcessNewT212Data:
         update = Order._process_new_t212_data([item])
         assert update.fee == Decimal("0")
         assert update.fee_czk == Decimal("0")
+
+
+class TestFailureReason:
+    def test_placement_failed_statuses(self, make_order: Callable[..., Order]) -> None:
+        assert make_order(status="FAILED").failed_at_placement
+        assert make_order(status="UNKNOWN").failed_at_placement
+        for status in ("SUBMITTED", "FILLED", "PARTIALLY_FILLED", "CANCELLED"):
+            assert not make_order(status=status).failed_at_placement
+
+    def test_t212_detail_wins_over_the_http_error(
+        self, make_order: Callable[..., Order]
+    ) -> None:
+        order = make_order(
+            status="FAILED",
+            error="400 Client Error: Bad Request for url: https://live.trading212.com/api/v0/equity/orders/market",
+            response={
+                "type": "/api-errors/insufficient-free-for-stocks-buy",
+                "title": "Error while placing the order",
+                "detail": "Insufficient funds",
+                "status": 400,
+            },
+        )
+        assert order.failure_reason == "Insufficient funds"
+
+    def test_t212_title_when_there_is_no_detail(
+        self, make_order: Callable[..., Order]
+    ) -> None:
+        order = make_order(
+            status="FAILED", response={"title": "Error while placing the order"}
+        )
+        assert order.failure_reason == "Error while placing the order"
+
+    def test_older_t212_body_with_only_a_code(
+        self, make_order: Callable[..., Order]
+    ) -> None:
+        order = make_order(status="FAILED", response={"code": "InsufficientResources"})
+        assert order.failure_reason == "InsufficientResources"
+
+    def test_coinmate_error_message(self, make_order: Callable[..., Order]) -> None:
+        order = make_order(
+            status="FAILED",
+            response={
+                "error": True,
+                "errorMessage": "Not enough account balance available",
+                "data": None,
+            },
+        )
+        assert order.failure_reason == "Not enough account balance available"
+
+    def test_falls_back_to_error_then_to_a_placeholder(
+        self, make_order: Callable[..., Order]
+    ) -> None:
+        assert (
+            make_order(status="FAILED", error="boom", response=None).failure_reason
+            == "boom"
+        )
+        assert (
+            make_order(status="FAILED", response={"detail": "  "}).failure_reason
+            == "No reason given"
+        )

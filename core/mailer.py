@@ -4,6 +4,7 @@ from decimal import Decimal
 from email.mime.image import MIMEImage
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from html import escape
 import math
 import os
 import smtplib
@@ -122,24 +123,72 @@ class Mailer:
         cash_distribution: Dict[str, Decimal],
         multipliers: Dict[str, Decimal],
     ) -> None:
-        """Send confirmation email after a successful investment run."""
-        total_czk = sum(cash_distribution.values(), Decimal("0"))
-        exchange_map: Dict[str, str] = {o.t212_ticker: o.exchange for o in orders}
+        """Send the email reporting an investment run's outcome.
+
+        A run whose orders were all accepted gets the green confirmation. As soon as
+        an exchange rejected any order the subject, heading and body say so, naming
+        each instrument that was not bought and the exchange's reason — a rejected
+        order must never be reported as a completed investment.
+        """
+        order_map: Dict[str, Order] = {o.t212_ticker: o for o in orders}
+        failed: List[Order] = [o for o in orders if o.failed_at_placement]
+        failed_tickers = {o.t212_ticker for o in failed}
+
+        total_orders = len(orders)
+        planned_czk = sum(cash_distribution.values(), Decimal("0"))
+        placed_czk = sum(
+            (czk for t, czk in cash_distribution.items() if t not in failed_tickers),
+            Decimal("0"),
+        )
 
         is_one_time = run.investment_type == "one_time"
-        heading = (
-            "One-Time Investment Complete" if is_one_time else "Investment Complete"
-        )
-        subject = (
-            "✅ [auto-invest] One-time investment complete"
-            if is_one_time
-            else "✅ [auto-invest] Investment complete"
-        )
-        first_line = (
-            "One-time investment complete."
-            if is_one_time
-            else "Investment run complete."
-        )
+        label = "One-time investment" if is_one_time else "Investment"
+        heading_label = "One-Time Investment" if is_one_time else "Investment"
+
+        if not failed:
+            heading = f"{heading_label} Complete"
+            subject = f"✅ [auto-invest] {label} complete"
+            first_line = (
+                "One-time investment complete."
+                if is_one_time
+                else "Investment run complete."
+            )
+            mail_type = "investment_confirmation"
+        elif len(failed) == total_orders:
+            heading = f"{heading_label} Failed"
+            subject = (
+                f"🔴 [auto-invest] {label} failed: "
+                f"all {total_orders} orders rejected"
+            )
+            first_line = (
+                f"{label} failed: all {total_orders} orders were rejected. "
+                "Nothing was bought."
+            )
+            mail_type = "investment_incomplete"
+        else:
+            heading = f"{heading_label} Incomplete"
+            subject = (
+                f"⚠️ [auto-invest] {label} incomplete: "
+                f"{len(failed)} of {total_orders} orders failed"
+            )
+            first_line = (
+                f"{label} incomplete: {len(failed)} of {total_orders} orders "
+                "were rejected and not bought."
+            )
+            mail_type = "investment_incomplete"
+
+        def _czk(value: Decimal, places: int = 0) -> str:
+            """Format a CZK amount with non-breaking-space thousand separators."""
+            return f"{float(value):_.{places}f}".replace("_", "\u00a0")
+
+        def _status_label(ticker: str) -> str:
+            """Placement outcome shown per row; blank when no order is known."""
+            order: Optional[Order] = order_map.get(ticker)
+            if order is None:
+                return "—"
+            return "Failed" if order.failed_at_placement else "Placed"
+
+        sorted_rows = sorted(cash_distribution.items(), key=lambda x: -x[1])
 
         # Plain text
         plain_lines = [
@@ -147,38 +196,85 @@ class Mailer:
             "",
             f"Run ID:    {run.id}",
             f"Timestamp: {run.started_at.strftime('%Y-%m-%d %H:%M UTC')}",
-            f"Total CZK: {round(total_czk)}",
-            "",
-            f"{'Ticker':<12} {'CZK':>10} {'Multiplier':>12} {'Exchange':>10}",
-            f"{'-' * 46}",
         ]
-        for ticker, czk in sorted(cash_distribution.items(), key=lambda x: -x[1]):
-            czk_f = float(czk)
-            mult_f = float(multipliers.get(ticker, Decimal("1")))
-            exchange = exchange_map.get(ticker, "")
+        if failed:
             plain_lines.append(
-                f"{ticker:<12} {czk_f:>10.2f} {mult_f:>12.2f} {exchange:>10}"
+                f"Placed CZK: {round(placed_czk)} of {round(planned_czk)} planned"
+            )
+            plain_lines += ["", "Not bought:"]
+            for o in failed:
+                amount = cash_distribution.get(o.t212_ticker, o.total_czk)
+                plain_lines.append(
+                    f"  {o.t212_ticker:<12} {float(amount):>10.2f} CZK  {o.failure_reason}"
+                )
+        else:
+            plain_lines.append(f"Total CZK: {round(planned_czk)}")
+        plain_lines += [
+            "",
+            f"{'Ticker':<12} {'CZK':>10} {'Multiplier':>12} {'Exchange':>10} {'Status':>8}",
+            f"{'-' * 55}",
+        ]
+        for ticker, czk in sorted_rows:
+            mult_f = float(multipliers.get(ticker, Decimal("1")))
+            order = order_map.get(ticker)
+            exchange_plain: str = order.exchange if order else ""
+            plain_lines.append(
+                f"{ticker:<12} {float(czk):>10.2f} {mult_f:>12.2f} {exchange_plain:>10} "
+                f"{_status_label(ticker):>8}"
             )
 
         # HTML rows
         row_html = []
-        for i, (ticker, czk) in enumerate(
-            sorted(cash_distribution.items(), key=lambda x: -x[1])
-        ):
-            czk_f = float(czk)
+        for i, (ticker, czk) in enumerate(sorted_rows):
             mult_f = float(multipliers.get(ticker, Decimal("1")))
-            exchange = exchange_map.get(ticker, "—")
-            bg = "#f8faff" if i % 2 == 0 else "#ffffff"
+            order = order_map.get(ticker)
+            exchange: str = order.exchange if order else "—"
+            is_failed = ticker in failed_tickers
+            bg = "#fef2f2" if is_failed else ("#f8faff" if i % 2 == 0 else "#ffffff")
             mult_color = "#16a34a" if mult_f > 1.0 else "#1e293b"
-            czk_str = f"{czk_f:_.2f}".replace("_", "\u00a0")
+            status_style = (
+                "color:#b91c1c;font-weight:700;" if is_failed else "color:#6b7280;"
+            )
             row_html.append(
                 f'<tr style="background-color:{bg};">'
-                f'<td style="padding:10px 14px;font-size:13px;color:#1e293b;font-weight:600;">{ticker}</td>'
-                f'<td style="padding:10px 14px;font-size:13px;color:#1e293b;text-align:right;">{czk_str}</td>'
+                f'<td style="padding:10px 14px;font-size:13px;color:#1e293b;font-weight:600;">{escape(ticker)}</td>'
+                f'<td style="padding:10px 14px;font-size:13px;color:#1e293b;text-align:right;">{_czk(czk, 2)}</td>'
                 f'<td style="padding:10px 14px;font-size:13px;color:{mult_color};text-align:right;font-weight:600;">{mult_f:.2f}×</td>'
                 f'<td style="padding:10px 14px;font-size:12px;color:#6b7280;text-align:right;">{exchange}</td>'
+                f'<td style="padding:10px 14px;font-size:12px;text-align:right;{status_style}">{_status_label(ticker)}</td>'
                 f"</tr>"
             )
+
+        # Failure banner: which instruments were not bought, and why
+        status_banner = ""
+        if failed:
+            banner_title = (
+                f"All {total_orders} orders were rejected. Nothing was bought."
+                if len(failed) == total_orders
+                else f"{len(failed)} of {total_orders} orders were rejected and not bought."
+            )
+            failed_rows = "".join(
+                "<tr>"
+                f'<td style="padding:3px 12px 3px 0;font-size:13px;color:#7f1d1d;font-weight:600;">{escape(o.t212_ticker)}</td>'
+                f'<td style="padding:3px 12px 3px 0;font-size:13px;color:#7f1d1d;text-align:right;white-space:nowrap;">'
+                f"{_czk(cash_distribution.get(o.t212_ticker, o.total_czk), 2)}\u00a0CZK</td>"
+                f'<td style="padding:3px 0;font-size:13px;color:#7f1d1d;">{escape(o.failure_reason)}</td>'
+                "</tr>"
+                for o in failed
+            )
+            status_banner = (
+                '<tr><td style="padding:28px 40px 0;">'
+                '<div style="background-color:#fef2f2;border-left:4px solid #dc2626;border-radius:4px;padding:16px 20px;">'
+                f'<p style="margin:0 0 10px;font-size:13px;font-weight:700;color:#b91c1c;">{banner_title}</p>'
+                f'<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;">{failed_rows}</table>'
+                "</div></td></tr>"
+            )
+
+        total_note = (
+            f'<p style="margin:4px 0 0;font-size:11px;color:#93c5fd;">of {_czk(Decimal(round(planned_czk)))} CZK planned</p>'
+            if failed
+            else ""
+        )
 
         run_id_short = str(run.id)[:8] + "…" if run.id else "—"
         html = self._load_template("investment_confirmation.html").substitute(
@@ -186,7 +282,10 @@ class Mailer:
             run_id_short=run_id_short,
             timestamp=run.started_at.strftime("%Y-%m-%d %H:%M UTC"),
             date_label=run.started_at.strftime("%B %-d, %Y"),
-            total_czk=f"{round(total_czk):_}".replace("_", "\u00a0"),
+            status_banner=status_banner,
+            total_label="Placed" if failed else "Total Invested",
+            total_czk=_czk(Decimal(round(placed_czk))),
+            total_note=total_note,
             order_rows="\n".join(row_html),
         )
 
@@ -194,7 +293,7 @@ class Mailer:
             subject,
             "\n".join(plain_lines),
             html,
-            mail_type="investment_confirmation",
+            mail_type=mail_type,
         )
 
     def send_btc_withdrawal_confirmation(self, withdrawal: BtcWithdrawal) -> None:

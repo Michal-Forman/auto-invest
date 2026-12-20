@@ -50,6 +50,9 @@ class UserRecord:
     trading212_enabled: bool
     coinmate_enabled: bool
 
+    # CZK value of T212 cash held in other currencies, which API orders cannot spend
+    t212_non_czk_cash: Optional[float] = None
+
     @staticmethod
     def from_db(user_id: str) -> "UserRecord":
         """Fetch a single user row from Supabase by user_id."""
@@ -115,6 +118,11 @@ class UserRecord:
             btc_withdrawals_enabled=bool(row.get("btc_withdrawals_enabled", False)),
             trading212_enabled=bool(row.get("trading212_enabled", False)),
             coinmate_enabled=bool(row.get("coinmate_enabled", False)),
+            t212_non_czk_cash=(
+                float(row["t212_non_czk_cash"])
+                if row.get("t212_non_czk_cash") is not None
+                else None
+            ),
         )
 
 

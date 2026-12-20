@@ -213,6 +213,60 @@ class TestRunForUser:
         assert call_kwargs["user_id"] == TEST_USER_ID
 
 
+class TestFundingGateInputs:
+    """The gate must be told how much T212 cash is not spendable CZK."""
+
+    def test_non_czk_cash_setting_reaches_the_gate(self, mocks, user_settings) -> None:  # type: ignore[misc]
+        run_for_user(_TEST_USER_RECORD)
+
+        kwargs = mocks["mock_funding_status"].call_args.kwargs
+        assert kwargs["t212_non_czk_cash"] == user_settings.portfolio.t212_non_czk_cash
+
+    def test_non_czk_cash_setting_reaches_the_early_warning(self, mocks, user_settings) -> None:  # type: ignore[misc]
+        mocks["mock_is_now_cron_time"].return_value = False
+
+        run_for_user(_TEST_USER_RECORD)
+
+        kwargs = mocks["mock_funding_status"].call_args.kwargs
+        assert kwargs["t212_non_czk_cash"] == user_settings.portfolio.t212_non_czk_cash
+        assert "runs" in kwargs  # the early-warning call, not the gate
+
+    def test_gate_logs_what_it_saw(self, mocker: MockerFixture, mocks) -> None:
+        mock_log = mocker.patch("core.cron.log")
+        mocks["mock_funding_status"].return_value = [
+            ExchangeFunding(
+                exchange="T212",
+                required_czk=Decimal("750"),
+                available_czk=Decimal("5000"),
+            )
+        ]
+
+        run_for_user(_TEST_USER_RECORD)
+
+        logged = [c.args[0] for c in mock_log.info.call_args_list]
+        assert any(
+            "Funding gate T212: need 761.25 CZK, spendable 5000.00 CZK" in m
+            for m in logged
+        )
+
+
+class TestRejectedOrdersAreReported:
+    def test_orders_with_failures_still_go_to_the_investment_email(
+        self, mocker: MockerFixture, mocks
+    ) -> None:
+        """Rejected orders are reported by the investment email itself, which
+        switches to its failure subject — so it must receive every order."""
+        mock_mailer = MagicMock()
+        mocker.patch("core.cron.Mailer", return_value=mock_mailer)
+        placed = [MagicMock(status="SUBMITTED"), MagicMock(status="FAILED")]
+        mocks["mock_executor"].place_orders.return_value = placed
+
+        run_for_user(_TEST_USER_RECORD)
+
+        assert mock_mailer.send_investment_confirmation.call_args[0][1] == placed
+        mock_mailer.send_error_alert.assert_not_called()
+
+
 class TestInsufficientFunds:
     """A run that cannot be fully paid for must place nothing and be marked FAILED."""
 

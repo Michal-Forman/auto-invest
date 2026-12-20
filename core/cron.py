@@ -20,7 +20,7 @@ from core.funding import (
 from core.instruments import Instruments
 from core.log import log
 from core.mailer import Mailer
-from core.precision import to_decimal
+from core.precision import quantize_czk, to_decimal
 from core.settings import UserSettings
 from core.trading212 import Trading212
 from core.utils import is_now_cron_time, runs_in_next_days
@@ -114,6 +114,7 @@ def run_for_user(user: UserRecord) -> None:
                     user_settings.portfolio.balance_alert_days,
                 ),
                 margin=to_decimal(user_settings.portfolio.balance_buffer),
+                t212_non_czk_cash=user_settings.portfolio.t212_non_czk_cash,
             )
             short: List[ExchangeFunding] = [f for f in statuses if f.is_short]
             short_exchanges = {f.exchange for f in short}
@@ -154,11 +155,20 @@ def run_for_user(user: UserRecord) -> None:
 
             # Nothing is placed unless every exchange can cover its whole share, so a
             # run never ends up half-invested with the tail orders rejected.
-            underfunded: List[ExchangeFunding] = [
-                f
-                for f in funding_status(cash_distribution, t212, coinmate)
-                if f.is_short
-            ]
+            gate: List[ExchangeFunding] = funding_status(
+                cash_distribution,
+                t212,
+                coinmate,
+                t212_non_czk_cash=user_settings.portfolio.t212_non_czk_cash,
+            )
+            # Logged on every run: when an exchange rejects orders the gate let
+            # through, this is the only record of the balance it was shown.
+            for f in gate:
+                log.info(
+                    f"Funding gate {f.exchange}: need {f.needed_czk} CZK, "
+                    f"spendable {quantize_czk(f.available_czk)} CZK"
+                )
+            underfunded: List[ExchangeFunding] = [f for f in gate if f.is_short]
             if underfunded:
                 raise InsufficientFundsError(underfunded)
 

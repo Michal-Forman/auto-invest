@@ -114,21 +114,36 @@ def split_by_exchange(cash_distribution: Dict[str, Decimal]) -> Dict[str, Decima
     return totals
 
 
+def t212_spendable_czk(t212: Trading212, non_czk_cash: Decimal) -> Decimal:
+    """CZK cash that T212 will actually let an API order spend.
+
+    `availableToTrade` is a single figure for the whole account, valued in CZK, and it
+    counts cash held in other currencies. API orders execute only in the account's
+    primary currency, so that cash cannot fund them: the gate can pass on the combined
+    figure and T212 then rejects orders once the CZK part runs out. The API exposes no
+    per-currency split, so the user declares the non-CZK part and it is taken off here.
+    """
+    return max(Decimal("0"), t212.balance() - non_czk_cash)
+
+
 def funding_status(
     cash_distribution: Dict[str, Decimal],
     t212: Trading212,
     coinmate: Coinmate,
+    *,
+    t212_non_czk_cash: Decimal,
     runs: int = 1,
     margin: Decimal = EXECUTION_MARGIN,
 ) -> List[ExchangeFunding]:
     """Compare each exchange's live free cash against what `runs` runs would spend there.
 
     Exchanges with nothing to buy are left out entirely, so a portfolio without BTC
-    never touches Coinmate.
+    never touches Coinmate. `t212_non_czk_cash` is required so no caller can check
+    funding against T212's combined, partly unspendable figure by accident.
     """
     required: Dict[str, Decimal] = split_by_exchange(cash_distribution)
     balance_getters = {
-        T212_EXCHANGE: t212.balance,
+        T212_EXCHANGE: lambda: t212_spendable_czk(t212, t212_non_czk_cash),
         COINMATE_EXCHANGE: coinmate.balance,
     }
 
@@ -154,6 +169,8 @@ def one_time_funding_status(
     dca_reserve_distribution: Dict[str, Decimal],
     t212: Trading212,
     coinmate: Coinmate,
+    *,
+    t212_non_czk_cash: Decimal,
 ) -> List[OneTimeFundingCheck]:
     """Compare each exchange's live free cash against a one-time invest plus a
     reserve for the next regular DCA run.
@@ -164,7 +181,7 @@ def one_time_funding_status(
     one_time_required = split_by_exchange(one_time_distribution)
     dca_required = split_by_exchange(dca_reserve_distribution)
     balance_getters = {
-        T212_EXCHANGE: t212.balance,
+        T212_EXCHANGE: lambda: t212_spendable_czk(t212, t212_non_czk_cash),
         COINMATE_EXCHANGE: coinmate.balance,
     }
 
@@ -229,7 +246,16 @@ if __name__ == "__main__":
     )
     _distribution = _instruments.distribute_cash()["cash_distribution"]
 
-    for _status in funding_status(_distribution, _t212, _coinmate):
+    print(
+        f"T212 availableToTrade={quantize_czk(_t212.balance())} "
+        f"declared non-CZK cash={_us.portfolio.t212_non_czk_cash}"
+    )
+    for _status in funding_status(
+        _distribution,
+        _t212,
+        _coinmate,
+        t212_non_czk_cash=_us.portfolio.t212_non_czk_cash,
+    ):
         _verdict = f"SHORT by {_status.shortfall_czk}" if _status.is_short else "OK"
         print(
             f"{_status.exchange:<10} required={_status.required_czk:>8} "

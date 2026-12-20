@@ -416,7 +416,15 @@ class TestFundingGate:
         instruments = Instruments(t212, coinmate, portfolio_settings)
         distribution = instruments.distribute_cash()["cash_distribution"]
 
-        return {s.exchange: s for s in funding_status(distribution, t212, coinmate)}
+        return {
+            s.exchange: s
+            for s in funding_status(
+                distribution,
+                t212,
+                coinmate,
+                t212_non_czk_cash=portfolio_settings.t212_non_czk_cash,
+            )
+        }
 
     def test_required_amounts_match_the_real_distribution(
         self,

@@ -2,7 +2,7 @@
 from typing import Any, Dict, List, Optional
 
 # Third-party
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class RunResponse(BaseModel):
@@ -136,6 +136,7 @@ class ProfileResponse(BaseModel):
     btc_withdrawals_enabled: bool
     trading212_enabled: bool
     coinmate_enabled: bool
+    t212_non_czk_cash: Optional[float] = None
 
 
 class InvestResponse(BaseModel):
@@ -224,3 +225,5 @@ class ProfileUpdate(BaseModel):
     btc_withdrawals_enabled: Optional[bool] = None
     trading212_enabled: Optional[bool] = None
     coinmate_enabled: Optional[bool] = None
+    # A negative value would inflate the balance the funding gate sees
+    t212_non_czk_cash: Optional[float] = Field(default=None, ge=0)

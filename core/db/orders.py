@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
-from typing import Any, ClassVar, Dict, List, Literal, Optional, cast
+from typing import Any, ClassVar, Dict, List, Literal, Optional, Tuple, cast
 from uuid import UUID
 
 # Third-party
@@ -35,6 +35,20 @@ Status = Literal[
     "FAILED",
     "UNKNOWN",
 ]
+
+# Statuses meaning an order never made it onto the exchange. Shared by the run
+# counters and the investment email so both report the same set of failures.
+PLACEMENT_FAILED_STATUSES: Tuple[Status, ...] = ("FAILED", "UNKNOWN")
+
+# Keys the exchanges use for their rejection reason, most specific first.
+# T212: detail/title (current API), clarification/code (older bodies). Coinmate: errorMessage.
+_REJECTION_REASON_KEYS: Tuple[str, ...] = (
+    "detail",
+    "title",
+    "clarification",
+    "code",
+    "errorMessage",
+)
 
 
 class OrderUpdate(BaseModel):
@@ -106,6 +120,25 @@ class Order(BaseDBModel):
     error: Optional[str] = None
 
     created_at: Optional[datetime] = None
+
+    @property
+    def failed_at_placement(self) -> bool:
+        """True when the exchange rejected this order, so nothing was bought."""
+        return self.status in PLACEMENT_FAILED_STATUSES
+
+    @property
+    def failure_reason(self) -> str:
+        """The exchange's own words for why it rejected this order.
+
+        `error` only holds the HTTP error ("400 Client Error: Bad Request for url..."),
+        which says nothing useful; the actual reason sits in the response body.
+        """
+        body: Dict[str, Any] = self.response or {}
+        for key in _REJECTION_REASON_KEYS:
+            value: Any = body.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return self.error or "No reason given"
 
     # -------------------------
     # Logic validation
