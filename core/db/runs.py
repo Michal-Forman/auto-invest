@@ -13,7 +13,7 @@ from pydantic import BaseModel
 # Local
 from core.db.base import BaseDBModel, _convert_decimals
 from core.db.client import supabase
-from core.db.orders import Order
+from core.db.orders import PLACEMENT_FAILED_STATUSES, Order
 from core.log import log
 from core.precision import to_decimal
 from core.settings import PortfolioSettings, settings
@@ -268,9 +268,9 @@ class Run(BaseDBModel):
         """Build a RunUpdate from the placed orders with totals, distribution, multipliers, and error summary."""
         total_orders = len(orders)
         successful_orders = sum(
-            1 for o in orders if o.status not in ("FAILED", "UNKNOWN")
+            1 for o in orders if o.status not in PLACEMENT_FAILED_STATUSES
         )
-        failed_orders = sum(1 for o in orders if o.status in ("FAILED", "UNKNOWN"))
+        failed_orders = sum(1 for o in orders if o.status in PLACEMENT_FAILED_STATUSES)
 
         planned_total_czk: Decimal = sum((o.total_czk for o in orders), Decimal("0"))
 

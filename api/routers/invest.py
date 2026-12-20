@@ -92,7 +92,11 @@ def _funding_check_response(
     """Compare live balances against the one-time invest plus the DCA reserve,
     attaching top-up account/VS/QR details for any short exchange."""
     statuses: List[OneTimeFundingCheck] = one_time_funding_status(
-        cash_distribution, dca_reserve, t212, coinmate
+        cash_distribution,
+        dca_reserve,
+        t212,
+        coinmate,
+        t212_non_czk_cash=user_settings.portfolio.t212_non_czk_cash,
     )
     deposit_config: Dict[str, Tuple[Optional[str], Optional[str]]] = {
         "T212": (user_settings.t212_deposit_account, user_settings.t212_deposit_vs),

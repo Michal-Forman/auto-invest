@@ -185,4 +185,5 @@ export interface UserProfile {
   btc_withdrawals_enabled: boolean;
   trading212_enabled: boolean;
   coinmate_enabled: boolean;
+  t212_non_czk_cash: number | null;
 }

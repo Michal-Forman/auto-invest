@@ -3,6 +3,7 @@ from __future__ import annotations
 
 # Standard library
 from dataclasses import dataclass
+from decimal import Decimal
 import os
 from typing import TYPE_CHECKING, Optional
 
@@ -61,6 +62,8 @@ class PortfolioSettings:
     balance_buffer: float
     balance_alert_days: int
     btc_withdrawal_treshold: int
+    # CZK value of T212 cash held in other currencies; optional, so not in `required`
+    t212_non_czk_cash: Decimal = Decimal("0")
 
     @classmethod
     def from_user(cls, user: UserRecord) -> "PortfolioSettings":
@@ -88,6 +91,7 @@ class PortfolioSettings:
             balance_buffer=float(user.balance_buffer),  # type: ignore[arg-type]
             balance_alert_days=int(user.balance_alert_days),  # type: ignore[arg-type]
             btc_withdrawal_treshold=int(user.btc_withdrawal_treshold),  # type: ignore[arg-type]
+            t212_non_czk_cash=Decimal(str(user.t212_non_czk_cash or 0)),
         )
 
 

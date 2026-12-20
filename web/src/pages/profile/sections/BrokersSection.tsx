@@ -20,6 +20,7 @@ export function BrokersSection({ profile, updateProfile, updating }: SectionProp
     t212_id_key: profile.t212_id_key,
     t212_private_key: profile.t212_private_key,
     pie_id: profile.pie_id != null ? String(profile.pie_id) : "",
+    t212_non_czk_cash: profile.t212_non_czk_cash != null ? String(profile.t212_non_czk_cash) : "",
     t212_deposit_account: profile.t212_deposit_account ?? "",
     t212_deposit_vs: profile.t212_deposit_vs ?? "",
   });
@@ -36,6 +37,7 @@ export function BrokersSection({ profile, updateProfile, updating }: SectionProp
     t212.t212_id_key !== profile.t212_id_key ||
     t212.t212_private_key !== profile.t212_private_key ||
     t212.pie_id !== (profile.pie_id != null ? String(profile.pie_id) : "") ||
+    t212.t212_non_czk_cash !== (profile.t212_non_czk_cash != null ? String(profile.t212_non_czk_cash) : "") ||
     t212.t212_deposit_account !== (profile.t212_deposit_account ?? "") ||
     t212.t212_deposit_vs !== (profile.t212_deposit_vs ?? "");
 
@@ -51,6 +53,8 @@ export function BrokersSection({ profile, updateProfile, updating }: SectionProp
       t212_id_key: t212.t212_id_key,
       t212_private_key: t212.t212_private_key,
       pie_id: t212.pie_id !== "" ? Number(t212.pie_id) : null,
+      // The API ignores nulls, so clearing the field has to be sent as an explicit 0
+      t212_non_czk_cash: t212.t212_non_czk_cash !== "" ? Number(t212.t212_non_czk_cash) : 0,
       t212_deposit_account: t212.t212_deposit_account || null,
       t212_deposit_vs: t212.t212_deposit_vs || null,
     } as Partial<UserProfile>);
@@ -112,6 +116,17 @@ export function BrokersSection({ profile, updateProfile, updating }: SectionProp
                     value={t212.pie_id}
                     onChange={(e) => setT212((s) => ({ ...s, pie_id: e.target.value }))}
                     placeholder="123456"
+                  />
+                </Field>
+                <Field label="Non-CZK Cash (in CZK)" tooltip="Cash you hold on Trading 212 in other currencies (e.g. USD or HUF), valued in CZK. Trading 212 reports one combined balance, but orders placed through its API can only spend CZK, so this amount is subtracted before checking whether a run is funded. It drifts with exchange rates and interest, so round it up. Leave at 0 if you only hold CZK.">
+                  <Input
+                    id="t212_non_czk_cash"
+                    type="number"
+                    min="0"
+                    inputMode="decimal"
+                    value={t212.t212_non_czk_cash}
+                    onChange={(e) => setT212((s) => ({ ...s, t212_non_czk_cash: e.target.value }))}
+                    placeholder="0"
                   />
                 </Field>
                 <div className="flex items-center gap-2 pt-1">

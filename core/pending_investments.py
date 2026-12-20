@@ -88,7 +88,11 @@ def _retry_one(run: Run) -> None:
     ).distribute_cash()["cash_distribution"]
 
     statuses: List[OneTimeFundingCheck] = one_time_funding_status(
-        cash_distribution, dca_reserve, t212, coinmate
+        cash_distribution,
+        dca_reserve,
+        t212,
+        coinmate,
+        t212_non_czk_cash=user_settings.portfolio.t212_non_czk_cash,
     )
     if any(status.is_short for status in statuses):
         return  # still waiting — no per-hour notification, only success/expiry email
@@ -167,7 +171,11 @@ def _expire(run: Run) -> None:
         t212, coinmate, user_settings.portfolio
     ).distribute_cash()["cash_distribution"]
     statuses: List[OneTimeFundingCheck] = one_time_funding_status(
-        cash_distribution, dca_reserve, t212, coinmate
+        cash_distribution,
+        dca_reserve,
+        t212,
+        coinmate,
+        t212_non_czk_cash=user_settings.portfolio.t212_non_czk_cash,
     )
 
     Mailer(user_settings).send_pending_investment_expired(run, statuses)

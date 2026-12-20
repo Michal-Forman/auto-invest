@@ -15,7 +15,8 @@ from core.log import log
 
 TABLE = "mails"
 
-MailType = str  # "investment_confirmation" | "error_alert" | "monthly_summary"
+# "investment_confirmation" | "investment_incomplete" | "error_alert" | "monthly_summary" | ...
+MailType = str
 
 
 class Mail(BaseModel):

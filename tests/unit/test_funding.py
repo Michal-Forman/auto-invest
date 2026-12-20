@@ -19,6 +19,9 @@ from core.funding import (
 
 _NOW = datetime(2026, 8, 13, 9, 0, tzinfo=timezone.utc)
 
+# Most tests model an account holding only CZK
+_NO_NON_CZK = Decimal("0")
+
 # T212 side sums to 750, BTC to 250
 _DISTRIBUTION: Dict[str, Decimal] = {
     "VWCEd_EQ": Decimal("500"),
@@ -63,7 +66,9 @@ def test_portfolio_without_btc_leaves_coinmate_at_zero() -> None:
 
 def test_ample_cash_is_not_short() -> None:
     t212, coinmate = _clients("5000", "5000")
-    statuses = funding_status(_DISTRIBUTION, t212, coinmate)
+    statuses = funding_status(
+        _DISTRIBUTION, t212, coinmate, t212_non_czk_cash=_NO_NON_CZK
+    )
 
     assert len(statuses) == 2
     assert all(not s.is_short for s in statuses)
@@ -73,7 +78,9 @@ def test_ample_cash_is_not_short() -> None:
 def test_exactly_enough_including_margin_is_not_short() -> None:
     """750 * 1.015 = 761.25 — covered to the haler, so the run may proceed."""
     t212, coinmate = _clients("761.25", "253.75")
-    statuses = _by_exchange(funding_status(_DISTRIBUTION, t212, coinmate))
+    statuses = _by_exchange(
+        funding_status(_DISTRIBUTION, t212, coinmate, t212_non_czk_cash=_NO_NON_CZK)
+    )
 
     assert statuses["T212"].needed_czk == Decimal("761.25")
     assert not statuses["T212"].is_short
@@ -83,7 +90,9 @@ def test_exactly_enough_including_margin_is_not_short() -> None:
 def test_covers_plan_but_not_margin_is_short() -> None:
     """This is the real-world failure: enough for the plan, not for the fill."""
     t212, coinmate = _clients("750", "250")
-    statuses = _by_exchange(funding_status(_DISTRIBUTION, t212, coinmate))
+    statuses = _by_exchange(
+        funding_status(_DISTRIBUTION, t212, coinmate, t212_non_czk_cash=_NO_NON_CZK)
+    )
 
     assert statuses["T212"].is_short
     assert statuses["T212"].shortfall_czk == Decimal("11.25")
@@ -91,7 +100,9 @@ def test_covers_plan_but_not_margin_is_short() -> None:
 
 def test_one_exchange_short_leaves_the_other_healthy() -> None:
     t212, coinmate = _clients("5000", "200")
-    statuses = _by_exchange(funding_status(_DISTRIBUTION, t212, coinmate))
+    statuses = _by_exchange(
+        funding_status(_DISTRIBUTION, t212, coinmate, t212_non_czk_cash=_NO_NON_CZK)
+    )
 
     assert not statuses["T212"].is_short
     assert statuses["COINMATE"].is_short
@@ -100,14 +111,22 @@ def test_one_exchange_short_leaves_the_other_healthy() -> None:
 
 def test_both_exchanges_short() -> None:
     t212, coinmate = _clients("700", "200")
-    short = [s for s in funding_status(_DISTRIBUTION, t212, coinmate) if s.is_short]
+    short = [
+        s
+        for s in funding_status(
+            _DISTRIBUTION, t212, coinmate, t212_non_czk_cash=_NO_NON_CZK
+        )
+        if s.is_short
+    ]
 
     assert {s.exchange for s in short} == {"T212", "COINMATE"}
 
 
 def test_exchange_with_nothing_to_buy_is_skipped() -> None:
     t212, coinmate = _clients("5000", "0")
-    statuses = funding_status({"VWCEd_EQ": Decimal("1000")}, t212, coinmate)
+    statuses = funding_status(
+        {"VWCEd_EQ": Decimal("1000")}, t212, coinmate, t212_non_czk_cash=_NO_NON_CZK
+    )
 
     assert [s.exchange for s in statuses] == ["T212"]
     coinmate.balance.assert_not_called()
@@ -117,7 +136,14 @@ def test_runs_and_margin_scale_the_requirement() -> None:
     """The alert path asks for several runs at the user's wider buffer."""
     t212, coinmate = _clients("2000", "2000")
     statuses = _by_exchange(
-        funding_status(_DISTRIBUTION, t212, coinmate, runs=2, margin=Decimal("1.2"))
+        funding_status(
+            _DISTRIBUTION,
+            t212,
+            coinmate,
+            t212_non_czk_cash=_NO_NON_CZK,
+            runs=2,
+            margin=Decimal("1.2"),
+        )
     )
 
     # 750 * 1.2 = 900 per run, 1800 for two runs
@@ -129,14 +155,20 @@ def test_runs_and_margin_scale_the_requirement() -> None:
 def test_runs_below_one_is_clamped() -> None:
     """A zero-run alert window must still check a single run, never nothing."""
     t212, coinmate = _clients("5000", "5000")
-    statuses = _by_exchange(funding_status(_DISTRIBUTION, t212, coinmate, runs=0))
+    statuses = _by_exchange(
+        funding_status(
+            _DISTRIBUTION, t212, coinmate, t212_non_czk_cash=_NO_NON_CZK, runs=0
+        )
+    )
 
     assert statuses["T212"].runs == 1
 
 
 def test_amounts_stay_decimal_and_quantized() -> None:
     t212, coinmate = _clients("100", "100")
-    status = _by_exchange(funding_status(_DISTRIBUTION, t212, coinmate))["T212"]
+    status = _by_exchange(
+        funding_status(_DISTRIBUTION, t212, coinmate, t212_non_czk_cash=_NO_NON_CZK)
+    )["T212"]
 
     for value in (status.required_czk, status.needed_czk, status.shortfall_czk):
         assert isinstance(value, Decimal)
@@ -150,7 +182,13 @@ def test_amounts_stay_decimal_and_quantized() -> None:
 
 def test_error_message_names_every_short_exchange() -> None:
     t212, coinmate = _clients("700", "200")
-    short = [s for s in funding_status(_DISTRIBUTION, t212, coinmate) if s.is_short]
+    short = [
+        s
+        for s in funding_status(
+            _DISTRIBUTION, t212, coinmate, t212_non_czk_cash=_NO_NON_CZK
+        )
+        if s.is_short
+    ]
     message = str(InsufficientFundsError(short))
 
     assert "T212" in message
@@ -160,7 +198,13 @@ def test_error_message_names_every_short_exchange() -> None:
 
 def test_error_keeps_shortfalls_for_the_email() -> None:
     t212, coinmate = _clients("5000", "200")
-    short = [s for s in funding_status(_DISTRIBUTION, t212, coinmate) if s.is_short]
+    short = [
+        s
+        for s in funding_status(
+            _DISTRIBUTION, t212, coinmate, t212_non_czk_cash=_NO_NON_CZK
+        )
+        if s.is_short
+    ]
     error = InsufficientFundsError(short)
 
     assert [s.exchange for s in error.shortfalls] == ["COINMATE"]
@@ -236,7 +280,9 @@ def _by_exchange_one_time(
 def test_combines_one_time_and_dca_reserve_per_exchange() -> None:
     t212, coinmate = _clients("5000", "5000")
     statuses = _by_exchange_one_time(
-        one_time_funding_status(_ONE_TIME, _DCA_RESERVE, t212, coinmate)
+        one_time_funding_status(
+            _ONE_TIME, _DCA_RESERVE, t212, coinmate, t212_non_czk_cash=_NO_NON_CZK
+        )
     )
 
     assert statuses["T212"].one_time_czk == Decimal("500")
@@ -249,7 +295,9 @@ def test_needed_includes_margin_over_both_legs() -> None:
     """(500 + 500) * 1.015 = 1015.00"""
     t212, coinmate = _clients("5000", "5000")
     status = _by_exchange_one_time(
-        one_time_funding_status(_ONE_TIME, _DCA_RESERVE, t212, coinmate)
+        one_time_funding_status(
+            _ONE_TIME, _DCA_RESERVE, t212, coinmate, t212_non_czk_cash=_NO_NON_CZK
+        )
     )["T212"]
 
     assert status.needed_czk == Decimal("1015.00")
@@ -258,7 +306,9 @@ def test_needed_includes_margin_over_both_legs() -> None:
 def test_shortfall_when_balance_covers_one_time_but_not_reserve() -> None:
     t212, coinmate = _clients("500", "5000")
     status = _by_exchange_one_time(
-        one_time_funding_status(_ONE_TIME, _DCA_RESERVE, t212, coinmate)
+        one_time_funding_status(
+            _ONE_TIME, _DCA_RESERVE, t212, coinmate, t212_non_czk_cash=_NO_NON_CZK
+        )
     )["T212"]
 
     assert status.is_short
@@ -267,7 +317,9 @@ def test_shortfall_when_balance_covers_one_time_but_not_reserve() -> None:
 
 def test_ample_cash_covers_both_legs() -> None:
     t212, coinmate = _clients("2000", "500")
-    statuses = one_time_funding_status(_ONE_TIME, _DCA_RESERVE, t212, coinmate)
+    statuses = one_time_funding_status(
+        _ONE_TIME, _DCA_RESERVE, t212, coinmate, t212_non_czk_cash=_NO_NON_CZK
+    )
 
     assert all(not s.is_short for s in statuses)
 
@@ -275,7 +327,11 @@ def test_ample_cash_covers_both_legs() -> None:
 def test_exchange_with_nothing_on_either_leg_is_skipped() -> None:
     t212, coinmate = _clients("5000", "5000")
     statuses = one_time_funding_status(
-        {"VWCEd_EQ": Decimal("1000")}, {"VWCEd_EQ": Decimal("500")}, t212, coinmate
+        {"VWCEd_EQ": Decimal("1000")},
+        {"VWCEd_EQ": Decimal("500")},
+        t212,
+        coinmate,
+        t212_non_czk_cash=_NO_NON_CZK,
     )
 
     assert [s.exchange for s in statuses] == ["T212"]
@@ -286,7 +342,11 @@ def test_exchange_needed_only_for_dca_reserve_is_included() -> None:
     """A one-time invest that skips BTC still reserves Coinmate cash for the next DCA run."""
     t212, coinmate = _clients("5000", "5000")
     statuses = one_time_funding_status(
-        {"VWCEd_EQ": Decimal("1000")}, {"BTC": Decimal("250")}, t212, coinmate
+        {"VWCEd_EQ": Decimal("1000")},
+        {"BTC": Decimal("250")},
+        t212,
+        coinmate,
+        t212_non_czk_cash=_NO_NON_CZK,
     )
 
     exchanges = {s.exchange for s in statuses}
@@ -296,7 +356,9 @@ def test_exchange_needed_only_for_dca_reserve_is_included() -> None:
 
 def test_balance_is_fetched_once_per_exchange_not_per_leg() -> None:
     t212, coinmate = _clients("5000", "5000")
-    one_time_funding_status(_ONE_TIME, _DCA_RESERVE, t212, coinmate)
+    one_time_funding_status(
+        _ONE_TIME, _DCA_RESERVE, t212, coinmate, t212_non_czk_cash=_NO_NON_CZK
+    )
 
     t212.balance.assert_called_once()
     coinmate.balance.assert_called_once()
@@ -311,3 +373,64 @@ def test_one_time_default_margin_is_the_execution_margin() -> None:
     )
     assert check.margin == EXECUTION_MARGIN
     assert check.needed_czk == Decimal("1015.00")
+
+
+# ---------------------------------------------------------------------------
+# Tests: T212 cash held in other currencies is not spendable through the API
+# ---------------------------------------------------------------------------
+
+
+def test_non_czk_cash_is_subtracted_from_the_t212_balance() -> None:
+    t212, coinmate = _clients("3000", "5000")
+    statuses = _by_exchange(
+        funding_status(_DISTRIBUTION, t212, coinmate, t212_non_czk_cash=Decimal("2300"))
+    )
+
+    assert statuses["T212"].available_czk == Decimal("700")
+    # Coinmate holds CZK only, so its balance is untouched
+    assert statuses["COINMATE"].available_czk == Decimal("5000")
+
+
+def test_spendable_t212_cash_never_goes_negative() -> None:
+    """A declared amount above the reported balance means nothing is spendable."""
+    t212, coinmate = _clients("1000", "5000")
+    statuses = _by_exchange(
+        funding_status(_DISTRIBUTION, t212, coinmate, t212_non_czk_cash=Decimal("2300"))
+    )
+
+    assert statuses["T212"].available_czk == Decimal("0")
+    assert statuses["T212"].shortfall_czk == statuses["T212"].needed_czk
+
+
+def test_gate_blocks_once_non_czk_cash_is_declared() -> None:
+    """T212 reports a combined balance well above the run, but most of it is not CZK.
+
+    With nothing declared the gate passes and T212 would reject orders part-way
+    through; with the non-CZK part declared the same balances are short and nothing
+    is placed.
+    """
+    t212, coinmate = _clients("3000", "5000")
+    undeclared = _by_exchange(
+        funding_status(_DISTRIBUTION, t212, coinmate, t212_non_czk_cash=_NO_NON_CZK)
+    )
+    assert not undeclared["T212"].is_short
+
+    declared = _by_exchange(
+        funding_status(_DISTRIBUTION, t212, coinmate, t212_non_czk_cash=Decimal("2500"))
+    )
+    assert declared["T212"].available_czk == Decimal("500")
+    assert declared["T212"].is_short
+    # 750 * 1.015 = 761.25 needed, 500 spendable
+    assert declared["T212"].shortfall_czk == Decimal("261.25")
+
+
+def test_one_time_check_also_subtracts_non_czk_cash() -> None:
+    t212, coinmate = _clients("3000", "5000")
+    statuses = {
+        s.exchange: s
+        for s in one_time_funding_status(
+            _ONE_TIME, _DCA_RESERVE, t212, coinmate, t212_non_czk_cash=Decimal("2300")
+        )
+    }
+
+    assert statuses["T212"].available_czk == Decimal("700")
