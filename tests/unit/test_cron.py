@@ -145,6 +145,10 @@ def mocks(mocker: MockerFixture, user_settings):  # type: ignore[misc]
     mocker.patch("core.cron.Run.process_new_run_data", return_value=MagicMock())
     mocker.patch("core.cron.Mail.last_balance_alert", return_value=None)
     mock_funding_status = mocker.patch("core.cron.funding_status", return_value=[])
+    # An account holding CZK only: the ledger is known and empty
+    mock_sync_foreign_cash = mocker.patch(
+        "core.cron.sync_foreign_cash", return_value={}
+    )
     mocker.patch("core.cron.Mail.summary_sent_for_period", return_value=True)
 
     mock_run_instance = MagicMock()
@@ -161,6 +165,7 @@ def mocks(mocker: MockerFixture, user_settings):  # type: ignore[misc]
 
     return {
         "mock_funding_status": mock_funding_status,
+        "mock_sync_foreign_cash": mock_sync_foreign_cash,
         "mock_instruments": mock_instruments,
         "mock_executor": mock_executor,
         "mock_run_instance": mock_run_instance,
@@ -216,20 +221,75 @@ class TestRunForUser:
 class TestFundingGateInputs:
     """The gate must be told how much T212 cash is not spendable CZK."""
 
-    def test_non_czk_cash_setting_reaches_the_gate(self, mocks, user_settings) -> None:  # type: ignore[misc]
+    @staticmethod
+    def _hold_foreign_cash(mocker: MockerFixture, mocks) -> None:  # type: ignore[no-untyped-def]
+        """The synced ledger holds 10 000 HUF and 50 USD, worth 600 + 1 150 CZK."""
+        mocks["mock_sync_foreign_cash"].return_value = {
+            "HUF": Decimal("10000"),
+            "USD": Decimal("50"),
+        }
+        rates = {"HUF": Decimal("0.06"), "USD": Decimal("23")}
+        mocker.patch(
+            "core.foreign_cash.Instruments.get_fx_rate_to_czk",
+            side_effect=lambda currency: rates[currency],
+        )
+
+    def test_ledger_is_synced_for_the_user(self, mocks) -> None:  # type: ignore[misc]
+        run_for_user(_TEST_USER_RECORD)
+
+        mocks["mock_sync_foreign_cash"].assert_called_once()
+        assert mocks["mock_sync_foreign_cash"].call_args.args[0] is _TEST_USER_RECORD
+
+    def test_synced_foreign_cash_reaches_the_gate(
+        self, mocker: MockerFixture, mocks
+    ) -> None:
+        self._hold_foreign_cash(mocker, mocks)
+
         run_for_user(_TEST_USER_RECORD)
 
         kwargs = mocks["mock_funding_status"].call_args.kwargs
-        assert kwargs["t212_non_czk_cash"] == user_settings.portfolio.t212_non_czk_cash
+        assert kwargs["t212_non_czk_cash"] == Decimal("1750")
 
-    def test_non_czk_cash_setting_reaches_the_early_warning(self, mocks, user_settings) -> None:  # type: ignore[misc]
+    def test_synced_foreign_cash_reaches_the_early_warning(
+        self, mocker: MockerFixture, mocks
+    ) -> None:
+        self._hold_foreign_cash(mocker, mocks)
         mocks["mock_is_now_cron_time"].return_value = False
 
         run_for_user(_TEST_USER_RECORD)
 
         kwargs = mocks["mock_funding_status"].call_args.kwargs
-        assert kwargs["t212_non_czk_cash"] == user_settings.portfolio.t212_non_czk_cash
+        assert kwargs["t212_non_czk_cash"] == Decimal("1750")
         assert "runs" in kwargs  # the early-warning call, not the gate
+
+    def test_manual_amount_overrides_the_ledger(
+        self, mocker: MockerFixture, mocks, user_settings
+    ) -> None:
+        self._hold_foreign_cash(mocker, mocks)
+        declared = replace(
+            user_settings,
+            portfolio=replace(
+                user_settings.portfolio, t212_non_czk_cash=Decimal("300")
+            ),
+        )
+        mocker.patch("core.cron.UserSettings.from_user", return_value=declared)
+
+        run_for_user(_TEST_USER_RECORD)
+
+        kwargs = mocks["mock_funding_status"].call_args.kwargs
+        assert kwargs["t212_non_czk_cash"] == Decimal("300")
+
+    def test_unknown_foreign_cash_fails_the_run_and_places_nothing(self, mocks) -> None:  # type: ignore[misc]
+        """Never synced and T212 unreachable: the non-CZK part is unknown, and
+        assuming zero is exactly what let half-funded runs through."""
+        mocks["mock_sync_foreign_cash"].return_value = None
+
+        run_for_user(_TEST_USER_RECORD)
+
+        mocks["mock_executor"].place_orders.assert_not_called()
+        update = mocks["mock_run_instance"].update_in_db.call_args.args[0]
+        assert update.status == "FAILED"
+        assert "other currencies" in update.error
 
     def test_gate_logs_what_it_saw(self, mocker: MockerFixture, mocks) -> None:
         mock_log = mocker.patch("core.cron.log")
@@ -245,7 +305,7 @@ class TestFundingGateInputs:
 
         logged = [c.args[0] for c in mock_log.info.call_args_list]
         assert any(
-            "Funding gate T212: need 761.25 CZK, spendable 5000.00 CZK" in m
+            "Funding gate T212: need 799.31 CZK, spendable 5000.00 CZK" in m
             for m in logged
         )
 

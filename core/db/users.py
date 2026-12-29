@@ -50,8 +50,15 @@ class UserRecord:
     trading212_enabled: bool
     coinmate_enabled: bool
 
-    # CZK value of T212 cash held in other currencies, which API orders cannot spend
+    # Manual override for the CZK value of T212 cash held in other currencies, which
+    # API orders cannot spend. NULL (the normal case) means "use the tracked ledger".
     t212_non_czk_cash: Optional[float] = None
+
+    # Ledger of T212 cash per non-CZK currency, e.g. {"HUF": "17148.91"}, kept by
+    # core.foreign_cash. NULL means it has never been synced.
+    t212_foreign_cash: Optional[Dict[str, str]] = None
+    # `reference` of the newest T212 transaction already counted in the ledger
+    t212_foreign_cash_cursor: Optional[str] = None
 
     @staticmethod
     def from_db(user_id: str) -> "UserRecord":
@@ -68,6 +75,16 @@ class UserRecord:
             supabase.table("users").select("*").eq("cron_enabled", True).execute()
         )
         return [UserRecord._from_row(row) for row in response.data or []]
+
+    @staticmethod
+    def save_t212_foreign_cash(
+        user_id: str, balances: Dict[str, str], cursor: Optional[str]
+    ) -> None:
+        """Persist the foreign-cash ledger and its cursor together, in one update, so
+        the balances can never be stored without the position they are valid for."""
+        supabase.table("users").update(
+            {"t212_foreign_cash": balances, "t212_foreign_cash_cursor": cursor}
+        ).eq("id", user_id).execute()
 
     @staticmethod
     def _from_row(row: Dict[str, Any]) -> "UserRecord":
@@ -123,6 +140,8 @@ class UserRecord:
                 if row.get("t212_non_czk_cash") is not None
                 else None
             ),
+            t212_foreign_cash=row.get("t212_foreign_cash"),
+            t212_foreign_cash_cursor=row.get("t212_foreign_cash_cursor"),
         )
 
 

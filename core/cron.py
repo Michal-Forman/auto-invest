@@ -10,6 +10,7 @@ from core.db.orders import Order
 from core.db.runs import Run, RunUpdate
 from core.db.users import UserRecord
 from core.executor import Executor
+from core.foreign_cash import non_czk_cash_czk, sync_foreign_cash
 from core.funding import (
     ExchangeFunding,
     InsufficientFundsError,
@@ -58,6 +59,10 @@ def run_for_user(user: UserRecord) -> None:
         Mailer(user_settings) if user.notifications_enabled else None
     )
 
+    # --- Refresh the ledger of T212 cash held in other currencies ---
+    # API orders cannot spend it, so both funding checks below subtract it.
+    foreign_cash: Optional[Dict[str, Decimal]] = sync_foreign_cash(user, t212)
+
     # --- Check if BTC-Withdrawal should be made and if so, make one
     try:
         btc_threshold_exceeded = instruments.is_btc_withdrawal_treshold_exceeded()
@@ -104,7 +109,7 @@ def run_for_user(user: UserRecord) -> None:
                 "cash_distribution"
             ]
             # Warn on the user's wide buffer over their alert window, well before the
-            # tight EXECUTION_MARGIN gate would actually abort a run.
+            # tighter execution-margin gate would actually abort a run.
             statuses: List[ExchangeFunding] = funding_status(
                 upcoming,
                 t212,
@@ -114,7 +119,9 @@ def run_for_user(user: UserRecord) -> None:
                     user_settings.portfolio.balance_alert_days,
                 ),
                 margin=to_decimal(user_settings.portfolio.balance_buffer),
-                t212_non_czk_cash=user_settings.portfolio.t212_non_czk_cash,
+                t212_non_czk_cash=non_czk_cash_czk(
+                    user_settings.portfolio.t212_non_czk_cash, foreign_cash
+                ),
             )
             short: List[ExchangeFunding] = [f for f in statuses if f.is_short]
             short_exchanges = {f.exchange for f in short}
@@ -159,7 +166,9 @@ def run_for_user(user: UserRecord) -> None:
                 cash_distribution,
                 t212,
                 coinmate,
-                t212_non_czk_cash=user_settings.portfolio.t212_non_czk_cash,
+                t212_non_czk_cash=non_czk_cash_czk(
+                    user_settings.portfolio.t212_non_czk_cash, foreign_cash
+                ),
             )
             # Logged on every run: when an exchange rejects orders the gate let
             # through, this is the only record of the balance it was shown.

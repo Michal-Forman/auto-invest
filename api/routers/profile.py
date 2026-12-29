@@ -37,6 +37,11 @@ def update_profile(
     updates: Dict[str, Any] = {
         k: v for k, v in body.model_dump().items() if v is not None
     }
+    # Nulls are otherwise ignored, but an explicit null here is meaningful: it clears
+    # the manual override and hands the amount back to the tracked ledger. Storing 0
+    # instead would declare "no foreign cash" and switch the tracking off.
+    if "t212_non_czk_cash" in body.model_fields_set and body.t212_non_czk_cash is None:
+        updates["t212_non_czk_cash"] = None
     if updates:
         supabase.table("users").update(updates).eq("id", user_id).execute()
     invalidate_user_record(user_id)

@@ -62,6 +62,8 @@ def _patch_common(mocker: MockerFixture, user: UserRecord = _USER_RECORD) -> Non
     # No orders recorded against the run yet — the common case. Tests that exercise
     # the idempotency / partial-placement paths override this.
     mocker.patch("core.pending_investments.Order.get_orders_for_runs", return_value=[])
+    # An account holding CZK only: the foreign-cash ledger is known and empty
+    mocker.patch("core.pending_investments.sync_foreign_cash", return_value={})
 
 
 class TestRetryOnePending:
@@ -164,6 +166,71 @@ class TestRetryOnePending:
         update_arg: RunUpdate = mock_update.call_args[0][0]
         assert update_arg.status == "FINISHED"
         mock_confirmation.assert_called_once()
+
+    def test_freshly_synced_foreign_cash_reaches_the_funding_check(
+        self, make_run: Callable[..., Run], mocker: MockerFixture
+    ) -> None:
+        """Orders are about to be placed, so the non-CZK cash is synced first and
+        taken off T212's balance."""
+        _patch_common(mocker)
+        mock_sync = mocker.patch(
+            "core.pending_investments.sync_foreign_cash",
+            return_value={"USD": Decimal("100")},
+        )
+        mocker.patch(
+            "core.foreign_cash.Instruments.get_fx_rate_to_czk",
+            return_value=Decimal("23"),
+        )
+        mock_status = mocker.patch(
+            "core.pending_investments.one_time_funding_status",
+            return_value=[
+                OneTimeFundingCheck(
+                    exchange="T212",
+                    available_czk=Decimal("100"),
+                    one_time_czk=Decimal("500"),
+                    dca_reserve_czk=Decimal("500"),
+                )
+            ],
+        )
+        run = make_run(
+            status="PENDING",
+            investment_type="one_time",
+            user_id="test-user-id",
+            started_at=datetime.now(timezone.utc),
+            distribution={"VWCEd_EQ": 500.0},
+            multipliers={"VWCEd_EQ": 1.0},
+        )
+        mocker.patch.object(Run, "update_in_db")
+
+        _retry_one(run)
+
+        mock_sync.assert_called_once()
+        assert mock_status.call_args.kwargs["t212_non_czk_cash"] == Decimal("2300")
+
+    def test_unknown_foreign_cash_keeps_the_run_pending_and_places_nothing(
+        self, make_run: Callable[..., Run], mocker: MockerFixture
+    ) -> None:
+        """Never synced and T212 unreachable: the sweep must not guess zero."""
+        _patch_common(mocker)
+        mocker.patch("core.pending_investments.sync_foreign_cash", return_value=None)
+        mock_place = mocker.patch.object(Executor, "place_orders")
+        mock_update = mocker.patch.object(Run, "update_in_db")
+        run = make_run(
+            status="PENDING",
+            investment_type="one_time",
+            user_id="test-user-id",
+            started_at=datetime.now(timezone.utc),
+            distribution={"VWCEd_EQ": 500.0},
+            multipliers={"VWCEd_EQ": 1.0},
+        )
+        mocker.patch(
+            "core.pending_investments.Run.get_pending_runs", return_value=[run]
+        )
+
+        retry_pending_investments()  # must not raise
+
+        mock_place.assert_not_called()
+        mock_update.assert_not_called()
 
     def test_marks_failed_and_alerts_when_placement_raises(
         self, make_run: Callable[..., Run], mocker: MockerFixture

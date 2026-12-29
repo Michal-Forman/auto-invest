@@ -311,6 +311,103 @@ class TestProcessItems:
             t212._process_items(first_response)
 
 
+class TestTransactionsUntil:
+    @staticmethod
+    def _page(references: List[str], next_page: Any = None) -> Dict[str, Any]:
+        res: Dict[str, Any] = {"items": [{"reference": r} for r in references]}
+        if next_page:
+            res["nextPagePath"] = next_page
+        return {"req": None, "res": res, "err": None}
+
+    def test_stops_before_the_cursor_on_the_first_page(
+        self, t212: Trading212, mocker: MockerFixture
+    ) -> None:
+        mock_get = mocker.patch.object(
+            t212, "_get", return_value=self._page(["c", "b", "a"], next_page="/next")
+        )
+        mock_get_url = mocker.patch.object(t212, "_get_url")
+
+        items, reached = t212.transactions_until("b")
+
+        assert [i["reference"] for i in items] == ["c"]
+        assert reached is True
+        mock_get.assert_called_once_with("history/transactions", params={"limit": 50})
+        mock_get_url.assert_not_called()
+
+    def test_follows_pages_until_the_cursor(
+        self, t212: Trading212, mocker: MockerFixture
+    ) -> None:
+        mocker.patch.object(
+            t212, "_get", return_value=self._page(["e", "d"], next_page="/p2")
+        )
+        mock_get_url = mocker.patch.object(
+            t212,
+            "_get_url",
+            side_effect=[self._page(["c", "b"], next_page="/p3")],
+        )
+
+        items, reached = t212.transactions_until("b")
+
+        assert [i["reference"] for i in items] == ["e", "d", "c"]
+        assert reached is True
+        mock_get_url.assert_called_once_with("/p2")
+
+    def test_without_cursor_reads_the_whole_history(
+        self, t212: Trading212, mocker: MockerFixture
+    ) -> None:
+        mocker.patch.object(
+            t212, "_get", return_value=self._page(["c", "b"], next_page="/p2")
+        )
+        mocker.patch.object(t212, "_get_url", side_effect=[self._page(["a"])])
+
+        items, reached = t212.transactions_until(None)
+
+        assert [i["reference"] for i in items] == ["c", "b", "a"]
+        assert reached is False
+
+    def test_missing_cursor_is_reported_after_the_last_page(
+        self, t212: Trading212, mocker: MockerFixture
+    ) -> None:
+        mocker.patch.object(t212, "_get", return_value=self._page(["b", "a"]))
+
+        items, reached = t212.transactions_until("gone")
+
+        assert [i["reference"] for i in items] == ["b", "a"]
+        assert reached is False
+
+    def test_empty_history(self, t212: Trading212, mocker: MockerFixture) -> None:
+        mocker.patch.object(
+            t212, "_get", return_value={"req": None, "res": {"items": []}, "err": None}
+        )
+
+        assert t212.transactions_until(None) == ([], False)
+
+    def test_raises_on_a_failed_page_instead_of_returning_a_partial_list(
+        self, t212: Trading212, mocker: MockerFixture
+    ) -> None:
+        mocker.patch.object(
+            t212, "_get", return_value=self._page(["c"], next_page="/p2")
+        )
+        mocker.patch.object(
+            t212,
+            "_get_url",
+            return_value={"req": None, "res": None, "err": "429 Too Many Requests"},
+        )
+
+        with pytest.raises(RuntimeError, match="Could not fetch T212 transactions"):
+            t212.transactions_until(None)
+
+    def test_raises_when_the_history_outgrows_the_page_cap(
+        self, t212: Trading212, mocker: MockerFixture
+    ) -> None:
+        endless = self._page(["x"], next_page="/more")
+        mocker.patch.object(t212, "_get", return_value=endless)
+        mocker.patch.object(t212, "_get_url", return_value=endless)
+
+        with pytest.raises(RuntimeError, match="partial list"):
+            t212.transactions_until(None, max_pages=3)
+
+
 class TestOrders:
     def test_orders_returns_all_paginated_items(
         self, t212: Trading212, mocker: MockerFixture

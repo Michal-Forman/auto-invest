@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { formatNumber } from "@/lib/utils";
 import type { UserProfile } from "@/types";
 import { CardSaveButton } from "../shared/CardSaveButton";
 import { Field } from "../shared/Field";
@@ -48,13 +49,24 @@ export function BrokersSection({ profile, updateProfile, updating }: SectionProp
     coinmate.coinmate_deposit_account !== (profile.coinmate_deposit_account ?? "") ||
     coinmate.coinmate_deposit_vs !== (profile.coinmate_deposit_vs ?? "");
 
+  const trackedBalances = Object.entries(profile.t212_foreign_cash ?? {});
+  const trackedForeignCash =
+    profile.t212_foreign_cash == null
+      ? "Tracked automatically after the next daily run."
+      : trackedBalances.length === 0
+        ? "Tracked automatically: no cash in other currencies."
+        : `Tracked automatically: ${trackedBalances
+            .map(([currency, amount]) => `${formatNumber(Number(amount), 2)}\u00a0${currency}`)
+            .join(", ")}`;
+
   const saveT212 = () =>
     updateProfile({
       t212_id_key: t212.t212_id_key,
       t212_private_key: t212.t212_private_key,
       pie_id: t212.pie_id !== "" ? Number(t212.pie_id) : null,
-      // The API ignores nulls, so clearing the field has to be sent as an explicit 0
-      t212_non_czk_cash: t212.t212_non_czk_cash !== "" ? Number(t212.t212_non_czk_cash) : 0,
+      // Empty means "track automatically": the API stores an explicit null for this
+      // field, whereas a 0 would declare that no foreign cash is held.
+      t212_non_czk_cash: t212.t212_non_czk_cash !== "" ? Number(t212.t212_non_czk_cash) : null,
       t212_deposit_account: t212.t212_deposit_account || null,
       t212_deposit_vs: t212.t212_deposit_vs || null,
     } as Partial<UserProfile>);
@@ -118,7 +130,7 @@ export function BrokersSection({ profile, updateProfile, updating }: SectionProp
                     placeholder="123456"
                   />
                 </Field>
-                <Field label="Non-CZK Cash (in CZK)" tooltip="Cash you hold on Trading 212 in other currencies (e.g. USD or HUF), valued in CZK. Trading 212 reports one combined balance, but orders placed through its API can only spend CZK, so this amount is subtracted before checking whether a run is funded. It drifts with exchange rates and interest, so round it up. Leave at 0 if you only hold CZK.">
+                <Field label="Non-CZK Cash Override (in CZK, optional)" tooltip="Cash you hold on Trading 212 in other currencies (e.g. USD or HUF) cannot be spent by orders placed through its API, so it is subtracted before checking whether a run is funded. It is tracked automatically from your Trading 212 transaction history. Leave this empty unless the tracked amount is wrong, for example after exchanging currencies inside the Trading 212 app; a value entered here replaces it.">
                   <Input
                     id="t212_non_czk_cash"
                     type="number"
@@ -126,8 +138,9 @@ export function BrokersSection({ profile, updateProfile, updating }: SectionProp
                     inputMode="decimal"
                     value={t212.t212_non_czk_cash}
                     onChange={(e) => setT212((s) => ({ ...s, t212_non_czk_cash: e.target.value }))}
-                    placeholder="0"
+                    placeholder="Automatic"
                   />
+                  <p className="text-xs text-muted-foreground">{trackedForeignCash}</p>
                 </Field>
                 <div className="flex items-center gap-2 pt-1">
                   <div className="h-px flex-1 bg-border" />

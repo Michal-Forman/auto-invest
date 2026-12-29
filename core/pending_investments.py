@@ -1,7 +1,7 @@
 # Standard library
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 # Local
 from core.coinmate import Coinmate
@@ -9,6 +9,11 @@ from core.db.orders import Order
 from core.db.runs import Run, RunUpdate
 from core.db.users import UserRecord
 from core.executor import Executor
+from core.foreign_cash import (
+    non_czk_cash_czk,
+    stored_non_czk_cash_czk,
+    sync_foreign_cash,
+)
 from core.funding import OneTimeFundingCheck, one_time_funding_status
 from core.instruments import Instruments
 from core.log import log
@@ -87,12 +92,18 @@ def _retry_one(run: Run) -> None:
         t212, coinmate, user_settings.portfolio
     ).distribute_cash()["cash_distribution"]
 
+    # Orders are about to be placed, so work from a freshly synced ledger; an
+    # unknown one raises and the run simply stays pending until the next sweep.
+    foreign_cash: Optional[Dict[str, Decimal]] = sync_foreign_cash(user, t212)
+
     statuses: List[OneTimeFundingCheck] = one_time_funding_status(
         cash_distribution,
         dca_reserve,
         t212,
         coinmate,
-        t212_non_czk_cash=user_settings.portfolio.t212_non_czk_cash,
+        t212_non_czk_cash=non_czk_cash_czk(
+            user_settings.portfolio.t212_non_czk_cash, foreign_cash
+        ),
     )
     if any(status.is_short for status in statuses):
         return  # still waiting — no per-hour notification, only success/expiry email
@@ -175,7 +186,10 @@ def _expire(run: Run) -> None:
         dca_reserve,
         t212,
         coinmate,
-        t212_non_czk_cash=user_settings.portfolio.t212_non_czk_cash,
+        t212_non_czk_cash=stored_non_czk_cash_czk(
+            user_settings.portfolio.t212_non_czk_cash,
+            user_settings.portfolio.t212_foreign_cash,
+        ),
     )
 
     Mailer(user_settings).send_pending_investment_expired(run, statuses)

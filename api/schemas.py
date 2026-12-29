@@ -136,7 +136,10 @@ class ProfileResponse(BaseModel):
     btc_withdrawals_enabled: bool
     trading212_enabled: bool
     coinmate_enabled: bool
+    # Manual override; null means the tracked ledger below is used
     t212_non_czk_cash: Optional[float] = None
+    # T212 cash per non-CZK currency as tracked from the transaction history
+    t212_foreign_cash: Optional[Dict[str, str]] = None
 
 
 class InvestResponse(BaseModel):

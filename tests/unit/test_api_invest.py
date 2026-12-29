@@ -143,6 +143,41 @@ def test_topup_details_present_when_short_and_deposit_config_set(
     assert t212_item["suggested_topup_czk"] % 100 == 0
 
 
+def test_suggested_topup_covers_the_t212_order_reserve_and_foreign_cash(
+    mocker: MockerFixture, user_settings: UserSettings
+) -> None:
+    """The top-up shown to the user is what the gate will ask for, so it has to
+    include T212's 105 % order reserve and leave out cash orders cannot spend.
+    Depositing exactly the old suggestion is what cost a run its last order."""
+    _patch_common(mocker, t212_balance="3000", coinmate_balance="2000")
+    _patch_deposit_config(
+        mocker,
+        user_settings,
+        portfolio=dataclasses.replace(
+            user_settings.portfolio,
+            t212_foreign_cash={"USD": Decimal("100")},
+        ),
+    )
+    mocker.patch(
+        "core.foreign_cash.Instruments.get_fx_rate_to_czk", return_value=Decimal("23")
+    )
+    resp = client.get("/invest/funding-check?amount=1000")
+
+    t212_item = next(e for e in resp.json()["exchanges"] if e["exchange"] == "T212")
+    # 3000 reported, 2300 of it is USD
+    assert t212_item["available_czk"] == 700.0
+    # (900 one-time + 4500 reserve) * 1.05 * 1.015
+    assert t212_item["needed_czk"] == 5755.05
+    assert t212_item["shortfall_czk"] == 5055.05
+    assert t212_item["suggested_topup_czk"] == 5100.0
+
+    coinmate_item = next(
+        e for e in resp.json()["exchanges"] if e["exchange"] == "COINMATE"
+    )
+    # Coinmate has no such reserve: (100 + 500) * 1.015
+    assert coinmate_item["needed_czk"] == 609.0
+
+
 def test_exchange_without_anything_needed_is_omitted(mocker: MockerFixture) -> None:
     data = {
         **_BASE_RATIO_DATA,

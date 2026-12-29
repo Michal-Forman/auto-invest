@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 import os
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Dict, Optional
 
 # Third-party
 from dotenv import load_dotenv
@@ -62,8 +62,12 @@ class PortfolioSettings:
     balance_buffer: float
     balance_alert_days: int
     btc_withdrawal_treshold: int
-    # CZK value of T212 cash held in other currencies; optional, so not in `required`
-    t212_non_czk_cash: Decimal = Decimal("0")
+    # Manual override for the CZK value of T212 cash held in other currencies. None
+    # (the normal case) means the tracked ledger below is used instead.
+    t212_non_czk_cash: Optional[Decimal] = None
+    # T212 cash per non-CZK currency as last stored by core.foreign_cash; None means
+    # the ledger has never been synced.
+    t212_foreign_cash: Optional[Dict[str, Decimal]] = None
 
     @classmethod
     def from_user(cls, user: UserRecord) -> "PortfolioSettings":
@@ -91,7 +95,19 @@ class PortfolioSettings:
             balance_buffer=float(user.balance_buffer),  # type: ignore[arg-type]
             balance_alert_days=int(user.balance_alert_days),  # type: ignore[arg-type]
             btc_withdrawal_treshold=int(user.btc_withdrawal_treshold),  # type: ignore[arg-type]
-            t212_non_czk_cash=Decimal(str(user.t212_non_czk_cash or 0)),
+            t212_non_czk_cash=(
+                Decimal(str(user.t212_non_czk_cash))
+                if user.t212_non_czk_cash is not None
+                else None
+            ),
+            t212_foreign_cash=(
+                {
+                    currency: Decimal(str(amount))
+                    for currency, amount in user.t212_foreign_cash.items()
+                }
+                if user.t212_foreign_cash is not None
+                else None
+            ),
         )
 
 
