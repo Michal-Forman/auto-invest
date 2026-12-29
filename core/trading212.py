@@ -3,7 +3,7 @@ import base64
 from decimal import Decimal
 import random
 import time
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 # Third-party
 import requests
@@ -253,6 +253,45 @@ class Trading212:
     def equity_order(self, order_id: int) -> Dict[str, Any]:
         """Fetch a single equity order by its ID."""
         return self._get(f"equity/orders/{order_id}")
+
+    def transactions_until(
+        self, stop_reference: Optional[str] = None, max_pages: int = 200
+    ) -> Tuple[List[Dict[str, Any]], bool]:
+        """Fetch cash transactions (deposits, withdrawals, fees, interest), newest first,
+        up to but excluding the one whose `reference` equals `stop_reference`.
+
+        Returns the collected items and whether the stop reference was reached; False
+        means the whole history was read. Unlike order history this is never truncated:
+        callers sum the items into a balance, so a partial list would be silently wrong.
+        """
+        items: List[Dict[str, Any]] = []
+        wrapped: Dict[str, Any] = self._get(
+            "history/transactions", params={"limit": 50}
+        )
+
+        for _ in range(max_pages):
+            if wrapped.get("err"):
+                raise RuntimeError(
+                    f"Could not fetch T212 transactions: {wrapped['err']}"
+                )
+            page: Dict[str, Any] = wrapped["res"] or {}
+            for item in page.get("items") or []:
+                if (
+                    stop_reference is not None
+                    and item.get("reference") == stop_reference
+                ):
+                    return items, True
+                items.append(item)
+
+            next_page: Optional[str] = page.get("nextPagePath")
+            if not next_page:
+                return items, False
+            wrapped = self._get_url(next_page)
+
+        raise RuntimeError(
+            f"T212 transaction history is longer than {max_pages} pages; refusing to "
+            "work from a partial list"
+        )
 
     def balance(self) -> Decimal:
         """Fetch the available-to-trade cash balance from the account summary."""

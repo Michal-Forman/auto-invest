@@ -422,7 +422,7 @@ class TestFundingGate:
                 distribution,
                 t212,
                 coinmate,
-                t212_non_czk_cash=portfolio_settings.t212_non_czk_cash,
+                t212_non_czk_cash=Decimal("0"),
             )
         }
 

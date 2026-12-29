@@ -14,11 +14,30 @@ from core.trading212 import Trading212
 # little more cash than the plan asks for so a run is never rejected mid-way.
 EXECUTION_MARGIN = Decimal("1.015")
 
+# Until a quantity market order fills, T212 blocks about 105 % of its estimated
+# value (measured: two pending orders worth 10 124 CZK held 10 633 CZK). Orders are
+# placed back to back and stay unfilled for seconds to minutes even on an open
+# market, and for hours on a closed one, so every order of a run has to fit while
+# all the earlier ones are still blocked at that rate. The surplus is released as
+# the orders fill.
+T212_ORDER_RESERVE = Decimal("1.05")
+
 # Don't repeat the same warning every day while the user arranges a transfer.
 ALERT_COOLDOWN_DAYS = 3
 
 T212_EXCHANGE = "T212"
 COINMATE_EXCHANGE = "COINMATE"
+
+# Cash each exchange needs per CZK of planned orders for a run to go through whole.
+_EXECUTION_MARGINS: Dict[str, Decimal] = {
+    T212_EXCHANGE: T212_ORDER_RESERVE * EXECUTION_MARGIN,
+    COINMATE_EXCHANGE: EXECUTION_MARGIN,
+}
+
+
+def execution_margin(exchange: str) -> Decimal:
+    """Return the cash multiple an exchange needs to accept every order of a run."""
+    return _EXECUTION_MARGINS.get(exchange, EXECUTION_MARGIN)
 
 
 @dataclass(frozen=True)
@@ -26,21 +45,29 @@ class ExchangeFunding:
     """How much cash a single exchange needs versus what it holds.
 
     `runs` and `margin` let the same type express two questions: the hard gate
-    ("can this one run be paid for at all", runs=1 with EXECUTION_MARGIN) and the
-    early warning ("is the next week covered comfortably", runs=N with the user's
-    balance_buffer).
+    ("can this one run be paid for at all", runs=1 with the exchange's execution
+    margin) and the early warning ("is the next week covered comfortably", runs=N
+    with the user's balance_buffer).
     """
 
     exchange: str
     required_czk: Decimal
     available_czk: Decimal
     runs: int = 1
-    margin: Decimal = EXECUTION_MARGIN
+    # None means the exchange's own execution margin
+    margin: Optional[Decimal] = None
+
+    @property
+    def effective_margin(self) -> Decimal:
+        """The margin in force: the explicit one, else the exchange's own."""
+        if self.margin is not None:
+            return self.margin
+        return execution_margin(self.exchange)
 
     @property
     def per_run_czk(self) -> Decimal:
         """Cash one run costs on this exchange, including the margin."""
-        return quantize_czk(self.required_czk * self.margin)
+        return quantize_czk(self.required_czk * self.effective_margin)
 
     @property
     def needed_czk(self) -> Decimal:
@@ -67,12 +94,22 @@ class OneTimeFundingCheck:
     available_czk: Decimal
     one_time_czk: Decimal
     dca_reserve_czk: Decimal
-    margin: Decimal = EXECUTION_MARGIN
+    # None means the exchange's own execution margin
+    margin: Optional[Decimal] = None
+
+    @property
+    def effective_margin(self) -> Decimal:
+        """The margin in force: the explicit one, else the exchange's own."""
+        if self.margin is not None:
+            return self.margin
+        return execution_margin(self.exchange)
 
     @property
     def needed_czk(self) -> Decimal:
         """Cash required to cover both legs, including the margin."""
-        return quantize_czk((self.one_time_czk + self.dca_reserve_czk) * self.margin)
+        return quantize_czk(
+            (self.one_time_czk + self.dca_reserve_czk) * self.effective_margin
+        )
 
     @property
     def shortfall_czk(self) -> Decimal:
@@ -121,7 +158,8 @@ def t212_spendable_czk(t212: Trading212, non_czk_cash: Decimal) -> Decimal:
     counts cash held in other currencies. API orders execute only in the account's
     primary currency, so that cash cannot fund them: the gate can pass on the combined
     figure and T212 then rejects orders once the CZK part runs out. The API exposes no
-    per-currency split, so the user declares the non-CZK part and it is taken off here.
+    per-currency split, so the non-CZK part comes from core.foreign_cash (a ledger
+    built from the transaction history, or a manual override) and is taken off here.
     """
     return max(Decimal("0"), t212.balance() - non_czk_cash)
 
@@ -133,13 +171,17 @@ def funding_status(
     *,
     t212_non_czk_cash: Decimal,
     runs: int = 1,
-    margin: Decimal = EXECUTION_MARGIN,
+    margin: Optional[Decimal] = None,
 ) -> List[ExchangeFunding]:
     """Compare each exchange's live free cash against what `runs` runs would spend there.
 
     Exchanges with nothing to buy are left out entirely, so a portfolio without BTC
     never touches Coinmate. `t212_non_czk_cash` is required so no caller can check
     funding against T212's combined, partly unspendable figure by accident.
+
+    Without `margin` each exchange is held to its own execution margin. A caller's
+    wider margin (the early warning's balance buffer) replaces it, but never lowers
+    it: a warning that is laxer than the gate would stay silent before a blocked run.
     """
     required: Dict[str, Decimal] = split_by_exchange(cash_distribution)
     balance_getters = {
@@ -157,7 +199,11 @@ def funding_status(
                 required_czk=quantize_czk(required[exchange]),
                 available_czk=get_balance(),
                 runs=max(1, runs),
-                margin=margin,
+                margin=(
+                    max(margin, execution_margin(exchange))
+                    if margin is not None
+                    else None
+                ),
             )
         )
 
@@ -246,15 +292,22 @@ if __name__ == "__main__":
     )
     _distribution = _instruments.distribute_cash()["cash_distribution"]
 
+    from core.foreign_cash import stored_non_czk_cash_czk
+
+    _non_czk: Decimal = stored_non_czk_cash_czk(
+        _us.portfolio.t212_non_czk_cash, _us.portfolio.t212_foreign_cash
+    )
     print(
         f"T212 availableToTrade={quantize_czk(_t212.balance())} "
-        f"declared non-CZK cash={_us.portfolio.t212_non_czk_cash}"
+        f"non-CZK cash={quantize_czk(_non_czk)} "
+        f"(manual={_us.portfolio.t212_non_czk_cash}, "
+        f"ledger={_us.portfolio.t212_foreign_cash})"
     )
     for _status in funding_status(
         _distribution,
         _t212,
         _coinmate,
-        t212_non_czk_cash=_us.portfolio.t212_non_czk_cash,
+        t212_non_czk_cash=_non_czk,
     ):
         _verdict = f"SHORT by {_status.shortfall_czk}" if _status.is_short else "OK"
         print(

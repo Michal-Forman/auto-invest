@@ -27,6 +27,7 @@ from core.coinmate import Coinmate
 from core.db.orders import Order
 from core.db.runs import Run, RunUpdate
 from core.executor import Executor
+from core.foreign_cash import stored_non_czk_cash_czk
 from core.funding import OneTimeFundingCheck, one_time_funding_status
 from core.log import log
 from core.mailer import Mailer
@@ -96,7 +97,11 @@ def _funding_check_response(
         dca_reserve,
         t212,
         coinmate,
-        t212_non_czk_cash=user_settings.portfolio.t212_non_czk_cash,
+        # The scheduled jobs keep the ledger current; a request only reads it.
+        t212_non_czk_cash=stored_non_czk_cash_czk(
+            user_settings.portfolio.t212_non_czk_cash,
+            user_settings.portfolio.t212_foreign_cash,
+        ),
     )
     deposit_config: Dict[str, Tuple[Optional[str], Optional[str]]] = {
         "T212": (user_settings.t212_deposit_account, user_settings.t212_deposit_vs),

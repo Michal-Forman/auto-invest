@@ -186,4 +186,5 @@ export interface UserProfile {
   trading212_enabled: boolean;
   coinmate_enabled: boolean;
   t212_non_czk_cash: number | null;
+  t212_foreign_cash: Record<string, string> | null;
 }

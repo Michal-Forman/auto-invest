@@ -7,9 +7,11 @@ from unittest.mock import MagicMock
 # Local
 from core.funding import (
     EXECUTION_MARGIN,
+    T212_ORDER_RESERVE,
     ExchangeFunding,
     InsufficientFundsError,
     OneTimeFundingCheck,
+    execution_margin,
     funding_status,
     one_time_funding_status,
     should_send_alert,
@@ -76,13 +78,15 @@ def test_ample_cash_is_not_short() -> None:
 
 
 def test_exactly_enough_including_margin_is_not_short() -> None:
-    """750 * 1.015 = 761.25 — covered to the haler, so the run may proceed."""
-    t212, coinmate = _clients("761.25", "253.75")
+    """T212: 750 * 1.05 * 1.015 = 799.31; Coinmate: 250 * 1.015 = 253.75 — covered
+    to the haler, so the run may proceed."""
+    t212, coinmate = _clients("799.31", "253.75")
     statuses = _by_exchange(
         funding_status(_DISTRIBUTION, t212, coinmate, t212_non_czk_cash=_NO_NON_CZK)
     )
 
-    assert statuses["T212"].needed_czk == Decimal("761.25")
+    assert statuses["T212"].needed_czk == Decimal("799.31")
+    assert statuses["COINMATE"].needed_czk == Decimal("253.75")
     assert not statuses["T212"].is_short
     assert not statuses["COINMATE"].is_short
 
@@ -95,7 +99,8 @@ def test_covers_plan_but_not_margin_is_short() -> None:
     )
 
     assert statuses["T212"].is_short
-    assert statuses["T212"].shortfall_czk == Decimal("11.25")
+    assert statuses["T212"].shortfall_czk == Decimal("49.31")
+    assert statuses["COINMATE"].shortfall_czk == Decimal("3.75")
 
 
 def test_one_exchange_short_leaves_the_other_healthy() -> None:
@@ -245,14 +250,83 @@ def test_recovery_only_after_a_previous_alert() -> None:
     assert should_send_recovery({"T212"}, {"T212"}) is False
 
 
-def test_default_margin_is_the_execution_margin() -> None:
-    funding = ExchangeFunding(
+def test_default_margin_is_the_exchange_execution_margin() -> None:
+    t212 = ExchangeFunding(
         exchange="T212",
         required_czk=Decimal("1000"),
         available_czk=Decimal("0"),
     )
-    assert funding.margin == EXECUTION_MARGIN
-    assert funding.needed_czk == Decimal("1015.00")
+    coinmate = ExchangeFunding(
+        exchange="COINMATE",
+        required_czk=Decimal("1000"),
+        available_czk=Decimal("0"),
+    )
+    assert t212.effective_margin == T212_ORDER_RESERVE * EXECUTION_MARGIN
+    assert t212.needed_czk == Decimal("1065.75")
+    assert coinmate.effective_margin == EXECUTION_MARGIN
+    assert coinmate.needed_czk == Decimal("1015.00")
+
+
+def test_explicit_margin_overrides_the_exchange_default() -> None:
+    funding = ExchangeFunding(
+        exchange="T212",
+        required_czk=Decimal("1000"),
+        available_czk=Decimal("0"),
+        margin=Decimal("1.2"),
+    )
+    assert funding.needed_czk == Decimal("1200.00")
+
+
+# ---------------------------------------------------------------------------
+# Tests: T212 blocks 105 % of every market order until it fills
+# ---------------------------------------------------------------------------
+
+
+def test_t212_margin_covers_the_order_reserve_and_drift() -> None:
+    assert execution_margin("T212") == Decimal("1.05") * Decimal("1.015")
+    assert execution_margin("COINMATE") == Decimal("1.015")
+
+
+def test_gate_blocks_the_run_that_lost_its_last_order() -> None:
+    """The 2026-12-29 one-time run, T212 side: 71 125.91 CZK of orders against
+    72 985 CZK free. That cleared a 1.5 % margin, the first seven orders then blocked
+    105 % of their value and the eighth was rejected. With the reserve in the margin
+    the same balance is short, so nothing is placed."""
+    t212, coinmate = _clients("72985", "0")
+    status = _by_exchange(
+        funding_status(
+            {"VWCEd_EQ": Decimal("65604.79"), "KKR_US_EQ": Decimal("5521.12")},
+            t212,
+            coinmate,
+            t212_non_czk_cash=_NO_NON_CZK,
+        )
+    )["T212"]
+
+    # the old gate would have asked for 72 192.80 and passed
+    assert Decimal("71125.91") * EXECUTION_MARGIN < status.available_czk
+    # every order blocked at 105 % needs 74 682.21 before any drift
+    assert status.needed_czk >= Decimal("71125.91") * T212_ORDER_RESERVE
+    assert status.is_short
+
+
+def test_early_warning_margin_is_never_laxer_than_the_gate() -> None:
+    """A balance buffer below an exchange's execution margin must not let the
+    warning stay silent while the gate would block the run."""
+    t212, coinmate = _clients("780", "252")
+    statuses = _by_exchange(
+        funding_status(
+            _DISTRIBUTION,
+            t212,
+            coinmate,
+            t212_non_czk_cash=_NO_NON_CZK,
+            margin=Decimal("1.0"),
+        )
+    )
+
+    assert statuses["T212"].needed_czk == Decimal("799.31")
+    assert statuses["T212"].is_short
+    assert statuses["COINMATE"].needed_czk == Decimal("253.75")
+    assert statuses["COINMATE"].is_short
 
 
 # ---------------------------------------------------------------------------
@@ -292,15 +366,16 @@ def test_combines_one_time_and_dca_reserve_per_exchange() -> None:
 
 
 def test_needed_includes_margin_over_both_legs() -> None:
-    """(500 + 500) * 1.015 = 1015.00"""
+    """T212: (500 + 500) * 1.05 * 1.015 = 1065.75; Coinmate: (100 + 150) * 1.015"""
     t212, coinmate = _clients("5000", "5000")
     status = _by_exchange_one_time(
         one_time_funding_status(
             _ONE_TIME, _DCA_RESERVE, t212, coinmate, t212_non_czk_cash=_NO_NON_CZK
         )
-    )["T212"]
+    )
 
-    assert status.needed_czk == Decimal("1015.00")
+    assert status["T212"].needed_czk == Decimal("1065.75")
+    assert status["COINMATE"].needed_czk == Decimal("253.75")
 
 
 def test_shortfall_when_balance_covers_one_time_but_not_reserve() -> None:
@@ -312,7 +387,7 @@ def test_shortfall_when_balance_covers_one_time_but_not_reserve() -> None:
     )["T212"]
 
     assert status.is_short
-    assert status.shortfall_czk == Decimal("515.00")
+    assert status.shortfall_czk == Decimal("565.75")
 
 
 def test_ample_cash_covers_both_legs() -> None:
@@ -364,15 +439,21 @@ def test_balance_is_fetched_once_per_exchange_not_per_leg() -> None:
     coinmate.balance.assert_called_once()
 
 
-def test_one_time_default_margin_is_the_execution_margin() -> None:
-    check = OneTimeFundingCheck(
+def test_one_time_default_margin_is_the_exchange_execution_margin() -> None:
+    t212 = OneTimeFundingCheck(
         exchange="T212",
         available_czk=Decimal("0"),
         one_time_czk=Decimal("500"),
         dca_reserve_czk=Decimal("500"),
     )
-    assert check.margin == EXECUTION_MARGIN
-    assert check.needed_czk == Decimal("1015.00")
+    coinmate = OneTimeFundingCheck(
+        exchange="COINMATE",
+        available_czk=Decimal("0"),
+        one_time_czk=Decimal("500"),
+        dca_reserve_czk=Decimal("500"),
+    )
+    assert t212.needed_czk == Decimal("1065.75")
+    assert coinmate.needed_czk == Decimal("1015.00")
 
 
 # ---------------------------------------------------------------------------
@@ -420,8 +501,8 @@ def test_gate_blocks_once_non_czk_cash_is_declared() -> None:
     )
     assert declared["T212"].available_czk == Decimal("500")
     assert declared["T212"].is_short
-    # 750 * 1.015 = 761.25 needed, 500 spendable
-    assert declared["T212"].shortfall_czk == Decimal("261.25")
+    # 750 * 1.05 * 1.015 = 799.31 needed, 500 spendable
+    assert declared["T212"].shortfall_czk == Decimal("299.31")
 
 
 def test_one_time_check_also_subtracts_non_czk_cash() -> None:
